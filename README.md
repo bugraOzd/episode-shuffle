@@ -74,7 +74,7 @@ Pick a time in the popup, or choose **End of this episode**.
 | Setting | What it does |
 | --- | --- |
 | No repeats | Plays every episode once before repeating any |
-| When an episode ends, play another random one | Replaces the site's "next episode" with a random one |
+| Shuffle the next episode | On (default): when the credits start, a random episode plays instead of the next one. Off: the site plays the next episode in order, as usual. |
 | Show the 🎲 button | Shows or hides the floating button on streaming sites |
 | Only these seasons | Limits shuffling to the seasons you list (blank means all seasons) |
 | Start a fresh shuffle | Resets the no-repeats round |

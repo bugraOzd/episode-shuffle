@@ -7,7 +7,7 @@ const { siteForUrl, siteById, siteOf, migrateState, chooseShow } = self.EpisodeS
 
 const DEFAULT_SETTINGS = {
   noRepeats: true,      // go through every episode once before repeating
-  autoShuffle: true,    // when an episode ends, play another random one
+  autoShuffle: true,    // "Shuffle the next episode": at the credits, play a random one
   showButton: true,     // show the floating dice button on the streaming site
   seasonFilter: "",     // e.g. "1-8, 12" — empty means all seasons
   sleepFade: true       // fade the sound out before the sleep timer pauses
