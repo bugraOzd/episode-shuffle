@@ -12,7 +12,24 @@
   // Page titles that are not a show name.
   const GENERIC_RE = /^(home|browse|tv shows|shows|series|movies|start|search|my list|ana sayfa|netflix|disney\+?|max|hbo max|prime video|amazon(\.[a-z.]+)?)$/i;
 
-  const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+  // also drops invisible text-direction marks (HBO Max puts them in titles)
+  const clean = (s) => (s || "").replace(/[\u200e\u200f\u2066-\u2069]/g, "").replace(/\s+/g, " ").trim();
+
+  // ---------- "next episode" UI detection ----------
+
+  function shown(el) {
+    if (!el || !el.getBoundingClientRect) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+  const anyShown = (els) => [...els].some(shown);
+
+  // querySelectorAll that also looks inside shadow roots (Disney+'s player uses them)
+  function deepQueryAll(root, sel, out = []) {
+    out.push(...root.querySelectorAll(sel));
+    for (const el of root.querySelectorAll("*")) if (el.shadowRoot) deepQueryAll(el.shadowRoot, sel, out);
+    return out;
+  }
 
   // "Season 3", "Staffel 3", "3. Sezon" -> 3; anything else -> null
   const SEASON_TEXT_RE = new RegExp("^(?:(?:" + SEASON_WORDS + ")\\s*(\\d{1,3})|(\\d{1,3})\\.\\s*Sezon)\\b", "i");
@@ -49,6 +66,8 @@
       defaultOrigin: "https://www.disneyplus.com",
       nameSelectors: [],
       cleanTitle: makeCleaner(/\s*[|\-–—•·]\s*Disney\+.*$/i),
+      // the "Up next" countdown, inside the player's shadow DOM
+      creditsVisible: (doc) => anyShown(deepQueryAll(doc, ".countdown-text")),
       // the URL path of an episode, or null
       normalize(url) {
         const u = parse(url);
@@ -61,6 +80,8 @@
       hosts: ["www.netflix.com"],
       defaultOrigin: "https://www.netflix.com",
       nameSelectors: ["img.playerModel--player__storyArt[alt]"],
+      // "Next episode" button shown during the credits (…-draining while it counts down)
+      creditsVisible: (doc) => anyShown(doc.querySelectorAll("[data-uia^='next-episode-seamless-button']")),
       // the show's id from /title/<id> or /browse?jbv=<id>
       showId(url) {
         const u = parse(url);
@@ -79,8 +100,9 @@
     {
       id: "max",
       name: "HBO Max",
-      hosts: ["play.max.com", "play.hbomax.com"],
-      defaultOrigin: "https://play.hbomax.com",
+      hosts: ["www.hbomax.com", "play.hbomax.com", "www.max.com", "play.max.com"],
+      defaultOrigin: "https://www.hbomax.com",
+      creditsVisible: (doc) => anyShown(doc.querySelectorAll("[data-testid='player-ux-up-next-button']")),
       nameSelectors: ["[data-testid='title-detail-title']"],
       cleanTitle: makeCleaner(/\s*[|\-–—•·]\s*(?:HBO\s*)?Max\b.*$/i),
       normalize(url) {
@@ -96,6 +118,8 @@
       defaultOrigin: "https://www.primevideo.com",
       nameSelectors: ["h1[data-automation-id='title']", "[data-testid='title-art'] img[alt]", "h1"],
       cleanTitle: makeCleaner(/\s*[|\-–—•·]\s*(?:Prime Video|Amazon\b).*$/i),
+      // "Next Up" card, in the page all the time but only shown near the end
+      creditsVisible: (doc) => anyShown(doc.querySelectorAll(".atvwebplayersdk-nextupcard-wrapper")),
       // the play link's own text is just "Play": use the episode's title
       episodeLabel(a) {
         const li = a.closest && a.closest("li[data-testid='episode-list-item']");
@@ -199,7 +223,7 @@
     return { name: clean(video.title) || null, episodes };
   }
 
-  const api = { SITES, SEASON_WORDS, seasonNumber, netflixEpisodesFromMetadata, siteForUrl, siteById, siteOf, showKey, migrateState, chooseShow };
+  const api = { SITES, SEASON_WORDS, seasonNumber, deepQueryAll, clean, netflixEpisodesFromMetadata, siteForUrl, siteById, siteOf, showKey, migrateState, chooseShow };
   root.EpisodeShuffleSites = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof self !== "undefined" ? self : globalThis);

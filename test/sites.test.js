@@ -1,13 +1,14 @@
 // Run with: node --test
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { siteForUrl, siteById, migrateState, chooseShow, seasonNumber, netflixEpisodesFromMetadata } = require("../sites.js");
+const { siteForUrl, siteById, migrateState, chooseShow, seasonNumber, netflixEpisodesFromMetadata, deepQueryAll, clean } = require("../sites.js");
 
 test("siteForUrl finds each service and ignores others", () => {
   assert.equal(siteForUrl("https://www.disneyplus.com/browse/entity-123").id, "disney");
   assert.equal(siteForUrl("https://www.netflix.com/title/70153391").id, "netflix");
   assert.equal(siteForUrl("https://play.max.com/show/abc").id, "max");
   assert.equal(siteForUrl("https://play.hbomax.com/show/abc").id, "max");
+  assert.equal(siteForUrl("https://www.hbomax.com/show/abc").id, "max");
   assert.equal(siteForUrl("https://www.primevideo.com/detail/0ABC").id, "prime");
   assert.equal(siteForUrl("https://www.amazon.de/gp/video/detail/B0ABC").id, "prime");
   assert.equal(siteForUrl("https://www.youtube.com/watch?v=x"), null);
@@ -137,4 +138,49 @@ test("netflixEpisodesFromMetadata reads every season", () => {
   ]);
   assert.deepEqual(netflixEpisodesFromMetadata({}), { name: null, episodes: [] });
   assert.deepEqual(netflixEpisodesFromMetadata({ video: { type: "movie", title: "A Film" } }), { name: "A Film", episodes: [] });
+});
+
+test("HBO Max: new www.hbomax.com links and invisible characters in titles", () => {
+  const m = siteById("max");
+  const page = "https://www.hbomax.com/show/4f6b";
+  assert.equal(m.episodeLink("/video/watch/83eca32a-12d2", page), "/video/watch/83eca32a-12d2");
+  assert.equal(m.cleanTitle("\u2068Game of Thrones\u2069 \u2022 HBO Max"), "Game of Thrones");
+  assert.equal(clean("\u2066\u20681. Sezon, 1. B\u00f6l\u00fcm: \u2068Winter Is Coming\u2069\u2069"), "1. Sezon, 1. B\u00f6l\u00fcm: Winter Is Coming");
+});
+
+// Minimal stand-ins for DOM elements and documents.
+const el = (cls, visible = true, attrs = {}) => ({
+  cls, attrs, shadowRoot: null,
+  getBoundingClientRect: () => visible ? { width: 100, height: 40 } : { width: 0, height: 0 }
+});
+function fakeDoc(els) {
+  const matches = (e, sel) => {
+    const m = sel.match(/^\.([\w-]+)$/);
+    if (m) return e.cls === m[1];
+    const a = sel.match(/^\[([\w-]+)(\^?)='([^']+)'\]$/);
+    if (a) { const v = e.attrs[a[1]]; return v != null && (a[2] ? v.startsWith(a[3]) : v === a[3]); }
+    return sel === "*";
+  };
+  return { querySelectorAll: (sel) => els.filter(e => matches(e, sel)) };
+}
+
+test("creditsVisible spots each site's 'next episode' UI only when it is on screen", () => {
+  const nf = siteById("netflix"), pv = siteById("prime"), mx = siteById("max"), dp = siteById("disney");
+  assert.ok(nf.creditsVisible(fakeDoc([el("", true, { "data-uia": "next-episode-seamless-button-draining" })])));
+  assert.ok(!nf.creditsVisible(fakeDoc([el("", true, { "data-uia": "watch-credits-seamless-button" })])));
+  assert.ok(pv.creditsVisible(fakeDoc([el("atvwebplayersdk-nextupcard-wrapper")])));
+  assert.ok(!pv.creditsVisible(fakeDoc([el("atvwebplayersdk-nextupcard-wrapper", false)])));   // always in the page, hidden
+  assert.ok(mx.creditsVisible(fakeDoc([el("", true, { "data-testid": "player-ux-up-next-button" })])));
+  assert.ok(!mx.creditsVisible(fakeDoc([el("", true, { "data-testid": "up_next" })])));
+  // Disney+: inside a shadow root
+  const host = el("player");
+  host.shadowRoot = fakeDoc([el("countdown-text")]);
+  assert.ok(dp.creditsVisible(fakeDoc([host])));
+  assert.ok(!dp.creditsVisible(fakeDoc([el("player")])));
+});
+
+test("deepQueryAll searches nested shadow roots", () => {
+  const inner = el("x"); inner.shadowRoot = fakeDoc([el("target"), el("target")]);
+  const outer = el("y"); outer.shadowRoot = fakeDoc([inner]);
+  assert.equal(deepQueryAll(fakeDoc([outer, el("target")]), ".target").length, 3);
 });

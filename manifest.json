@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Episode Shuffle",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "description": "Play random episodes of a show on Disney+, Netflix, Prime Video or HBO Max, with a sleep timer.",
   "permissions": [
     "storage",
@@ -11,8 +11,10 @@
   "host_permissions": [
     "https://www.disneyplus.com/*",
     "https://www.netflix.com/*",
-    "https://play.max.com/*",
+    "https://www.hbomax.com/*",
     "https://play.hbomax.com/*",
+    "https://www.max.com/*",
+    "https://play.max.com/*",
     "https://www.primevideo.com/*",
     "https://www.amazon.com/*",
     "https://www.amazon.co.uk/*",
@@ -49,8 +51,10 @@
       "matches": [
         "https://www.disneyplus.com/*",
         "https://www.netflix.com/*",
-        "https://play.max.com/*",
+        "https://www.hbomax.com/*",
         "https://play.hbomax.com/*",
+        "https://www.max.com/*",
+        "https://play.max.com/*",
         "https://www.primevideo.com/*",
         "https://www.amazon.com/gp/video/*",
         "https://www.amazon.com/*/dp/*",

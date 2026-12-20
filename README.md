@@ -9,9 +9,9 @@ Scan a show once and the extension saves its episode list. After that, one click
 | Site | Status |
 | --- | --- |
 | Disney+ | Works |
-| HBO Max (play.hbomax.com, play.max.com) | New in 2.0, needs more testing |
+| HBO Max (hbomax.com) | Works. The extension opens each season in turn while scanning. |
 | Netflix | Works. The whole show is read in one go, no need to click through seasons. |
-| Prime Video (primevideo.com and Amazon's video pages) | Works. Every season's page is read, no need to click through seasons. Prime plays episodes on top of the show page, so replacing Prime's own "next episode" with a random one may not work; a random episode still plays when one ends normally. |
+| Prime Video (primevideo.com and Amazon's video pages) | Works. Every season's page is read, no need to click through seasons. |
 
 Streaming sites change their pages often. If scanning stops working on a site, please [open an issue](https://github.com/bugraOzd/episode-shuffle/issues).
 
@@ -19,7 +19,7 @@ Streaming sites change their pages often. If scanning stops working on a site, p
 
 - **Random episode** from the popup, from a floating 🎲 button on the streaming site, or with **Alt+Shift+R**
 - **No repeats**: every episode plays once, in random order, before any episode repeats
-- **Auto-shuffle**: when an episode ends, a random one plays instead of the next one in order
+- **Auto-shuffle**: when the credits start, a random episode plays instead of the next one in order (see [Auto-shuffle](#auto-shuffle))
 - **Season filter**: only pick from certain seasons, for example `1-8` or `3, 5, 10-12`
 - **Sleep timer**: 15 min to 1½ hours, a custom number of minutes, or the end of the current episode. The sound can fade out over the last 30 seconds.
 - **Several shows on several sites**: each scanned show keeps its own episode list, shown as "Family Guy · Netflix"
@@ -101,6 +101,27 @@ There is no build step. The tests use Node's built-in test runner (Node 18 or ne
 ```bash
 node --test
 ```
+
+## Auto-shuffle
+
+When an episode you started from the extension reaches its credits, the site shows its own "next episode" button or countdown. At that moment the extension opens a random episode instead, so the site's next episode never starts and the credits are skipped.
+
+| Site | What the extension watches for |
+| --- | --- |
+| Disney+ | the "Up next" countdown |
+| Netflix | the "Next episode" button during the credits |
+| Prime Video | the "Next Up" card near the end |
+| HBO Max | the "Next episode" button during the credits |
+
+If it misses that moment, it still swaps in a random episode when the site moves on by itself, or when the video ends.
+
+The **End of this episode** sleep timer uses the same moment: the video pauses when the credits start.
+
+Good to know:
+
+- Opening the random episode loads a new page, so **full screen ends** between episodes. Browsers don't let a page go back into full screen without a click.
+- Chrome sometimes blocks a page that a script opened from playing on its own (seen on HBO Max). The extension tries to start the video and, if Chrome blocks it, shows "Press play to continue the shuffle."
+- Auto-shuffle only follows episodes the extension started. If you pick an episode yourself, the site's normal autoplay applies.
 
 ## Limitations
 

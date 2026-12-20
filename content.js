@@ -22,7 +22,7 @@
   const SCAN_LISTEN_MS = 10 * 60 * 1000; // keep recording manual season clicks for 10 min
 
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-  const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+  const clean = SITES_API.clean;   // also drops invisible text-direction marks
 
   // ---------- helpers ----------
 
@@ -506,6 +506,11 @@
   // ---------- floating dice button ----------
 
   let btn = null;
+  let btnHidden = false;
+  function setButtonHidden(hidden) {
+    btnHidden = hidden;
+    if (btn) btn.style.display = hidden ? "none" : "";
+  }
   function ensureButton(show) {
     if (!show) { if (btn) btn.remove(); btn = null; return; }
     if (btn && btn.isConnected) return;
@@ -528,6 +533,7 @@
       const res = await chrome.runtime.sendMessage({ type: "playRandom" });
       if (res && res.error) toast(res.error);
     });
+    if (btnHidden) btn.style.display = "none";
     document.documentElement.appendChild(btn);
   }
 
@@ -625,16 +631,10 @@
     } catch { return { timer: null, settings: {} }; }
   }
 
-  // Track how far into the episode we are, to tell "the site moved on to the next
-  // episode" apart from "you picked another episode yourself".
-  // If the site doesn't report a length, we treat any switch as "next episode".
-  let lastProgress = 0;
-
   setInterval(async () => {
     if (Date.now() < holdUntil) pauseAll();
 
     const v = mainVideo();
-    if (v) lastProgress = (v.duration > 0 && isFinite(v.duration)) ? v.currentTime / v.duration : 1;
 
     const { timer, settings } = await getSleep();
     if (!timer || timer.mode !== "time") { restoreVolume(); return; }
@@ -666,13 +666,26 @@
   }
 
   // ---------- keep shuffling when an episode ends ----------
+  //
+  // Main signal: the site's own "next episode" UI, which appears when the credits
+  // start (sites.js creditsVisible). We act then, before the site's autoplay.
+  // Don't rely on video.duration: Netflix reports only the loaded part and
+  // Disney+ reports Infinity. Never set video.currentTime: it breaks Prime and Netflix.
 
   // The episode the tab is playing, in the same form as saved episode links (null if none).
   const playerKey = () => site.normalize(location.href);
 
+  // Prime plays the next episode in the same <video> without changing the URL,
+  // so count reloads of the video ("emptied") as part of the episode's identity.
+  let videoGen = 0;
+  document.addEventListener("emptied", (e) => { if (e.target instanceof HTMLVideoElement) videoGen++; }, true);
+  const episodeToken = () => (playerKey() || location.pathname) + "#" + videoGen;
+
   let lastKey = playerKey();
   let lastUrl = location.href;
   let firing = false;
+  let endHandledFor = null;   // episodeToken we've already acted on
+  let creditsKey = null;      // playerKey of the episode whose credits we saw
 
   async function shuffleNext(reason) {
     if (firing) return;
@@ -686,46 +699,92 @@
     }
   }
 
+  // Was the episode playing in this tab opened by the extension?
+  async function openedByUs(exp) {
+    if (!exp) return false;
+    const key = playerKey();
+    if (key && exp.path === key) return true;
+    return !!site.looseEnded && exp.tabId === await getTabId();
+  }
+
+  // The episode is ending: sleep if the timer says so, otherwise shuffle on.
+  async function episodeEnding(reason) {
+    const token = episodeToken();
+    if (endHandledFor === token) return;
+    endHandledFor = token;
+    if (await sleepAfterEpisodeIfSet()) return;
+    let st;
+    try { st = await chrome.storage.local.get(["settings", "expected"]); } catch { return; }
+    if (st.settings && st.settings.autoShuffle === false) return;
+    if (await openedByUs(st.expected)) shuffleNext(reason);
+  }
+
+  const bigVideo = (v) => v && v.clientWidth > window.innerWidth * 0.5;
+
+  setInterval(() => {
+    const v = mainVideo();
+    // keep the 🎲 button off the player's own controls
+    setButtonHidden(bigVideo(v));
+    if (!bigVideo(v) || v.paused) return;
+    let credits = false;
+    try { credits = site.creditsVisible(document); } catch {}
+    if (!credits) return;
+    creditsKey = playerKey();
+    episodeEnding("credits");
+  }, 1000);
+
+  // Backup: the site moved on by itself (URL changed) without us noticing the credits.
   setInterval(async () => {
     if (location.href === lastUrl) return;
     lastUrl = location.href;
     const key = playerKey();
     if (key === lastKey) return;   // only the query string or tracking bits changed
     const prev = lastKey;
-    const progressBefore = lastProgress;
     lastKey = key;
-    lastProgress = 0;
     if (!prev || !key) return;
+    const sawCredits = creditsKey != null && creditsKey === prev;
 
     // "End of this episode" sleep timer: the site moved on to the next episode.
-    if (progressBefore > 0.8 && await sleepAfterEpisodeIfSet()) return;
+    if (sawCredits && await sleepAfterEpisodeIfSet()) return;
 
     let st;
     try { st = await chrome.storage.local.get(["settings", "expected"]); } catch { return; }
     const exp = st.expected;
-    if (!exp || !st.settings || st.settings.autoShuffle === false) return;
+    if (!exp || (st.settings && st.settings.autoShuffle === false)) return;
     const age = Date.now() - exp.at;
 
-    if (prev === exp.path && age < 60 * 1000) {
+    if (prev === exp.path && age < 60 * 1000 && !sawCredits) {
       // The site rewrote the URL right after we opened the episode — follow it.
       await chrome.storage.local.set({ expected: { ...exp, path: key } });
       return;
     }
-    if (prev === exp.path && age > 3 * 60 * 1000) {
+    if (prev === exp.path && (sawCredits || age > 3 * 60 * 1000)) {
       // The site auto-played the next episode in order — swap it for a random one.
       shuffleNext("autoplay");
     }
   }, 1000);
 
   // If the site's autoplay is off, the video simply ends.
-  document.addEventListener("ended", async (e) => {
+  document.addEventListener("ended", (e) => {
     if (!(e.target instanceof HTMLVideoElement)) return;
-    const key = playerKey();
-    if (!key && !site.looseEnded) return;
-    if (await sleepAfterEpisodeIfSet()) return;
-    const st = await chrome.storage.local.get("expected");
-    const exp = st.expected;
-    if (!exp) return;
-    if ((key && exp.path === key) || (site.looseEnded && exp.tabId === await getTabId())) shuffleNext("ended");
+    if (!playerKey() && !site.looseEnded) return;
+    episodeEnding("ended");
   }, true);
+
+  // After the extension opened an episode, make sure it plays: Chrome can block
+  // autoplay on pages a script opened (seen on HBO Max).
+  (async () => {
+    let exp;
+    try { exp = (await chrome.storage.local.get("expected")).expected; } catch { return; }
+    if (!exp || Date.now() - exp.at > 60 * 1000 || exp.tabId !== await getTabId()) return;
+    for (let i = 0; i < 20; i++) {
+      await sleep(1000);
+      const v = mainVideo();
+      if (!v || v.readyState < 2) continue;
+      if (!v.paused) return;
+      if (i < 5 || Date.now() < holdUntil) continue;   // give the site a moment to start on its own
+      try { await v.play(); } catch { toast("Press play to continue the shuffle."); }
+      return;
+    }
+  })();
 })();
