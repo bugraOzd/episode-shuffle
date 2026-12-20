@@ -9,7 +9,7 @@
     <span class="die">🎲</span>
     <div>
       <h1>Episode Shuffle</h1>
-      <p class="sub">Random episodes on Disney+</p>
+      <p class="sub">Random episodes on Disney+, Netflix, Prime Video and HBO Max</p>
     </div>
   </header>
 
@@ -25,7 +25,7 @@
   <section id="empty" hidden>
     <p><strong>No episodes saved yet.</strong></p>
     <ol>
-      <li>Open Family Guy's page on <a href="https://www.disneyplus.com" target="_blank">disneyplus.com</a>.</li>
+      <li>Open a show's page on Disney+, Netflix, Prime Video or HBO Max.</li>
       <li>Click <b>Scan this show</b> below.</li>
     </ol>
   </section>
@@ -70,7 +70,7 @@
     <h2>Settings</h2>
     <label class="check"><input type="checkbox" id="noRepeats"> No repeats until every episode has played</label>
     <label class="check"><input type="checkbox" id="autoShuffle"> When an episode ends, play another random one</label>
-    <label class="check"><input type="checkbox" id="showButton"> Show the 🎲 button on Disney+</label>
+    <label class="check"><input type="checkbox" id="showButton"> Show the 🎲 button on streaming sites</label>
     <label for="seasons" class="field">Only these seasons <span class="muted">(e.g. 1-8, 12 — blank = all)</span></label>
     <input id="seasons" type="text" placeholder="All seasons" spellcheck="false">
     <p class="muted small">Shortcut: <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> plays a random episode.</p>
@@ -80,6 +80,7 @@
     </div>
   </section>
 
+  <script src="sites.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

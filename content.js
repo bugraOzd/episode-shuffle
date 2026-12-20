@@ -1,14 +1,17 @@
-// Episode Shuffle for Disney+ — content script.
+// Episode Shuffle — content script (Disney+, Netflix, Prime Video, HBO Max).
 // 1) Scans a show's page for episode links (season by season).
 // 2) Adds a floating dice button.
 // 3) Keeps shuffling when an episode finishes.
+// What differs between sites lives in sites.js.
 
 (() => {
   if (window.__episodeShuffleLoaded) return;
+  const SITES_API = self.EpisodeShuffleSites;
+  const site = SITES_API && SITES_API.siteForUrl(location.href);
+  if (!site) return;
   window.__episodeShuffleLoaded = true;
 
-  const PLAY_RE = /\/(?:play|video)\/[A-Za-z0-9_-]+/;
-  const SEASON_WORDS = "Season|Sezon|Staffel|Saison|Temporada|Stagione|Seizoen|Sæson|Säsong|Sesong|Kausi|Sezóna";
+  const { SEASON_WORDS, siteOf, showKey } = SITES_API;
   const SEASON_START_RE = new RegExp("^(?:" + SEASON_WORDS + ")\\s*(\\d{1,3})\\b", "i");
   const SEASON_IN_LABEL_RE = [
     new RegExp("\\b(?:" + SEASON_WORDS + ")\\s*(\\d{1,3})", "i"),
@@ -24,12 +27,13 @@
   // ---------- helpers ----------
 
   function detectShowName() {
-    let t = clean(document.title)
-      .replace(/\s*[|\-–—]\s*Disney\+.*$/i, "")
-      .replace(/^(Watch|İzle)\s+/i, "")
-      .replace(/\s+(İzle|izle|ansehen|regarder|ver)$/i, "")
-      .trim();
-    if (t && !/^disney\+?$/i.test(t)) return t;
+    const t = site.cleanTitle(document.title);
+    if (t) return t;
+    for (const sel of site.nameSelectors) {
+      const el = document.querySelector(sel);
+      const name = el && site.cleanTitle(el.getAttribute("alt") || el.textContent);
+      if (name) return name;
+    }
     const h1 = document.querySelector("h1");
     if (h1 && clean(h1.textContent)) return clean(h1.textContent);
     const logo = document.querySelector("main img[alt]:not([alt=''])");
@@ -95,40 +99,102 @@
 
   // ---------- scanning ----------
 
-  let scan = null; // { show, seen: Map, pending: [], stopAt, stopped }
+  // scan = { key, name, seen: Map, pending: [], stopAt, stopped, auto,
+  //          seasons, done: [], missed: [], current, total }
+  // The parts needed to carry on after a page reload are kept in storage as
+  // scanJob (on Prime Video, picking a season can load a whole new page).
+  let scan = null;
+
+  let myTabId = null;
+  async function getTabId() {
+    if (myTabId == null) {
+      try { myTabId = (await chrome.runtime.sendMessage({ type: "whoami" })).tabId; } catch {}
+    }
+    return myTabId;
+  }
+
+  async function saveJob(phase) {
+    if (!scan) return;
+    scan.phase = phase || scan.phase;
+    try {
+      await chrome.storage.local.set({
+        scanJob: {
+          tabId: await getTabId(), site: site.id, key: scan.key, name: scan.name, stopAt: scan.stopAt,
+          phase: scan.phase, seasons: scan.seasons || null, done: scan.done, missed: scan.missed, current: scan.current
+        }
+      });
+    } catch {}
+  }
+
+  function remember(path, label, knownSeason, sure, hint) {
+    if (EXCLUDE_LABEL_RE.test(label)) return;
+    const fromLabel = knownSeason ?? seasonFromLabel(label);
+    const prev = scan.seen.get(path);
+    const season = fromLabel ?? (sure ? hint : (prev?.season ?? hint ?? null));
+    if (!prev || label.length > prev.label.length || prev.season !== season) {
+      const ep = { href: path, label: prev && prev.label.length > label.length ? prev.label : label, season };
+      scan.seen.set(path, ep);
+      scan.pending.push(ep);
+    }
+  }
 
   function collect(seasonHint) {
     if (!scan) return;
     const sure = seasonHint != null;               // auto-scan knows which season it opened
     const hint = sure ? seasonHint : currentSeason();
     for (const a of document.querySelectorAll("a[href]")) {
-      const raw = a.getAttribute("href");
-      if (!PLAY_RE.test(raw)) continue;
-      let path;
-      try { path = new URL(raw, location.origin).pathname; } catch { continue; }
+      const path = site.episodeLink(a.getAttribute("href"), location.href);
+      if (!path) continue;
       const label = clean(a.getAttribute("aria-label") || a.getAttribute("title") || a.innerText || a.textContent).slice(0, 200);
-      if (EXCLUDE_LABEL_RE.test(label)) continue;
-      const fromLabel = seasonFromLabel(label);
-      const prev = scan.seen.get(path);
-      const season = fromLabel ?? (sure ? hint : (prev?.season ?? hint ?? null));
-      if (!prev || label.length > prev.label.length || prev.season !== season) {
-        const ep = { href: path, label: prev && prev.label.length > label.length ? prev.label : label, season };
-        scan.seen.set(path, ep);
-        scan.pending.push(ep);
-      }
+      remember(path, label, null, sure, hint);
+    }
+  }
+
+  // Netflix often lists episodes without links. netflix-page.js runs in the
+  // page itself and reads the episode list from Netflix's own page data.
+  function pageEpisodes() {
+    if (site.id !== "netflix") return Promise.resolve([]);
+    return new Promise((resolve) => {
+      const id = Math.random().toString(36).slice(2);
+      const done = (eps) => { window.removeEventListener("message", onMsg); clearTimeout(timer); resolve(eps); };
+      const onMsg = (e) => {
+        if (e.source !== window || !e.data || e.data.source !== "episode-shuffle-page" || e.data.id !== id) return;
+        done(Array.isArray(e.data.episodes) ? e.data.episodes : []);
+      };
+      const timer = setTimeout(() => done([]), 1500);
+      window.addEventListener("message", onMsg);
+      window.postMessage({ source: "episode-shuffle", type: "netflixEpisodes", id }, location.origin);
+    });
+  }
+
+  async function collectFromPageData() {
+    if (!scan) return;
+    for (const ep of await pageEpisodes()) {
+      if (!/^\d+$/.test(String(ep.id))) continue;
+      const season = Number.isInteger(ep.season) ? ep.season : null;
+      remember(`/watch/${ep.id}`, clean(String(ep.label || "")).slice(0, 200), season, false, null);
     }
   }
 
   async function flush() {
     if (!scan || !scan.pending.length) return;
     const episodes = scan.pending.splice(0);
-    try { await chrome.runtime.sendMessage({ type: "addEpisodes", show: scan.show, episodes }); } catch {}
+    try {
+      const res = await chrome.runtime.sendMessage({
+        type: "addEpisodes",
+        show: { key: scan.key, name: scan.name, site: site.id, origin: location.origin },
+        episodes
+      });
+      if (res && res.total != null) scan.total = res.total;
+    } catch {}
   }
+
+  const savedCount = () => scan ? (scan.total ?? scan.seen.size) : 0;
 
   async function setStatus(state, message) {
     try {
       await chrome.storage.local.set({
-        scanStatus: { show: scan?.show, state, message, count: scan ? scan.seen.size : 0, at: Date.now() }
+        scanStatus: { show: scan?.name, key: scan?.key, state, message, count: savedCount(), at: Date.now() }
       });
     } catch {}
   }
@@ -138,7 +204,7 @@
   function scrollStep() {
     const containers = new Set();
     for (const a of document.querySelectorAll("a[href]")) {
-      if (!PLAY_RE.test(a.getAttribute("href"))) continue;
+      if (!site.episodeLink(a.getAttribute("href"), location.href)) continue;
       let el = a.parentElement;
       for (let i = 0; el && i < 8; i++, el = el.parentElement) {
         const cs = getComputedStyle(el);
@@ -162,6 +228,7 @@
       still = scan.seen.size === before ? still + 1 : 0;
       if (still >= 3) break;
     }
+    await collectFromPageData();
     await flush();
     window.scrollTo({ top: 0, behavior: "instant" });
     await sleep(300);
@@ -201,7 +268,8 @@
     return true;
   }
 
-  async function autoScan() {
+  // Which seasons the page offers, and the "Season 1 ▾" dropdown if there is one.
+  async function discoverSeasons() {
     clickEpisodesTab();
     await sleep(1000);
 
@@ -211,7 +279,7 @@
     if (sel) {
       nums = sel.opts.map(o => +clean(o.textContent).match(SEASON_START_RE)[1]);
     } else {
-      let ctrls = seasonControls();
+      const ctrls = seasonControls();
       nums = [...new Set(ctrls.map(c => c.n))];
       if (nums.length <= 1 && ctrls.length) {
         // probably a "Season 1 ▾" dropdown — open it to see the rest
@@ -224,63 +292,117 @@
         else { tog.el.click(); await sleep(300); } // close it again
       }
     }
-    nums = [...new Set(nums)].sort((a, b) => a - b);
+    return { nums: [...new Set(nums)].sort((a, b) => a - b), dropdown };
+  }
 
-    if (nums.length <= 1) {
-      await setStatus("scanning", "Reading episodes…");
-      await harvest(nums[0] ?? null);
-      return { seasons: nums, missed: [] };
+  async function autoScan() {
+    // The page was reloaded right after we picked a season: read that season first.
+    if (scan.current != null && !scan.done.includes(scan.current)) {
+      const n = scan.current;
+      await setStatus("scanning", `Reading season ${n}…`);
+      await harvest(n);
+      scan.done.push(n);
+      scan.current = null;
+      await saveJob();
     }
 
-    const missed = [];
+    const found = await discoverSeasons();
+    const dropdown = found.dropdown;
+    const nums = [...new Set([...(scan.seasons || []), ...found.nums])].sort((a, b) => a - b);
+    scan.seasons = nums;
+    await saveJob();
+
+    if (nums.length <= 1) {
+      if (!scan.done.length) {
+        await setStatus("scanning", "Reading episodes…");
+        await harvest(nums[0] ?? null);
+      }
+      return;
+    }
+
     for (const n of nums) {
       if (scan.stopped) break;
+      if (scan.done.includes(n)) continue;
       await setStatus("scanning", `Reading season ${n} of ${nums[nums.length - 1]}…`);
-      const ok = await selectSeason(n, dropdown);
-      if (!ok) { missed.push(n); continue; }
-      await harvest(n);
+      scan.current = n;
+      await saveJob();
+      const ok = await selectSeason(n, dropdown);   // may reload the page; the scan then resumes there
+      if (ok) await harvest(n);
+      else scan.missed.push(n);
+      scan.done.push(n);
+      scan.current = null;
+      await saveJob();
     }
     // close a dropdown left open
     if (dropdown) {
       const tog = seasonControls().find(c => isToggleEl(c.el) && c.el.getAttribute("aria-expanded") === "true");
       if (tog) tog.el.click();
     }
-    return { seasons: nums, missed };
   }
 
   let observer = null;
-  async function startScan() {
-    if (scan && !scan.stopped) return { ok: true, show: scan.show, already: true };
-    scan = { show: detectShowName(), seen: new Map(), pending: [], stopAt: Date.now() + SCAN_LISTEN_MS, stopped: false };
-    await setStatus("scanning", "Starting…");
 
-    // Passive recording: anything that appears on the page while scanning is saved too,
-    // so if auto-scan misses a season you can just click it yourself.
+  // Passive recording: anything that appears on the page while scanning is saved too,
+  // so if auto-scan misses a season you can just click it yourself.
+  function startListening() {
     let t = null;
     observer = new MutationObserver(() => {
       if (t) return;
-      t = setTimeout(() => { t = null; if (!scan || scan.auto) return; collect(); flush(); }, 700);
+      t = setTimeout(async () => {
+        t = null;
+        if (!scan || scan.auto || scan.stopped) return;
+        collect();
+        await collectFromPageData();
+        flush();
+      }, 700);
     });
     observer.observe(document.body, { childList: true, subtree: true });
+  }
+
+  function finishMessage() {
+    const n = savedCount();
+    const missed = scan.missed || [];
+    const seasons = scan.seasons || [];
+    if (!n) return "No episodes found yet. Click a season on the page and the episodes will be saved as they appear.";
+    if (missed.length) return `Saved ${n} episodes. Couldn't open season(s) ${missed.join(", ")} — click them on the page and they'll be added.`;
+    return `Saved ${n} episodes${seasons.length > 1 ? ` from ${seasons.length} seasons` : ""}. If anything is missing, click that season on the page — still listening for a few minutes.`;
+  }
+
+  // job: a saved scanJob to carry on with after a page reload, or undefined for a new scan.
+  async function startScan(job) {
+    if (scan && !scan.stopped) return { ok: true, show: scan.key, name: scan.name, already: true };
+    const name = job ? job.name : detectShowName();
+    scan = {
+      key: job ? job.key : showKey(site.id, name), name,
+      seen: new Map(), pending: [], stopped: false,
+      stopAt: job ? job.stopAt : Date.now() + SCAN_LISTEN_MS,
+      phase: job ? job.phase : "scanning",
+      seasons: job ? job.seasons : null,
+      done: job ? (job.done || []) : [],
+      missed: job ? (job.missed || []) : [],
+      current: job ? job.current : null
+    };
+    if (!job) { await saveJob("scanning"); await setStatus("scanning", "Starting…"); }
+    startListening();
 
     (async () => {
-      let result = { seasons: [], missed: [] };
-      scan.auto = true;
-      try { result = await autoScan(); } catch (e) { console.warn("[Episode Shuffle] auto-scan error", e); }
-      scan.auto = false;
+      if (scan.phase === "scanning") {
+        scan.auto = true;
+        try { await autoScan(); } catch (e) { console.warn("[Episode Shuffle] auto-scan error", e); }
+        scan.auto = false;
+      }
       collect();
+      await collectFromPageData();
       await flush();
       if (scan.stopped) return;
-      const n = scan.seen.size;
-      let msg;
-      if (!n) msg = "No episodes found yet. Click a season on the page and the episodes will be saved as they appear.";
-      else if (result.missed.length) msg = `Saved ${n} episodes. Couldn't open season(s) ${result.missed.join(", ")} — click them on the page and they'll be added.`;
-      else msg = `Saved ${n} episodes${result.seasons.length > 1 ? ` from ${result.seasons.length} seasons` : ""}. If anything is missing, click that season on the page — still listening for a few minutes.`;
-      await setStatus("listening", msg);
+      if (scan.phase === "scanning") {
+        await saveJob("listening");
+        await setStatus("listening", finishMessage());
+      }
       setTimeout(() => stopScan("done"), Math.max(0, scan.stopAt - Date.now()));
     })();
 
-    return { ok: true, show: scan.show };
+    return { ok: true, show: scan.key, name: scan.name };
   }
 
   async function stopScan(reason) {
@@ -288,12 +410,24 @@
     scan.stopped = true;
     if (observer) { observer.disconnect(); observer = null; }
     collect();
+    await collectFromPageData();
     await flush();
-    await setStatus("idle", `Saved ${scan.seen.size} episodes from this page.`);
+    try { await chrome.storage.local.remove("scanJob"); } catch {}
+    await setStatus("idle", `Saved ${savedCount()} episodes.`);
   }
 
+  // Carry on with a scan that this tab started before the page reloaded.
+  (async () => {
+    try {
+      const { scanJob: job } = await chrome.storage.local.get("scanJob");
+      if (!job || job.site !== site.id || Date.now() > job.stopAt) return;
+      if (job.tabId == null || job.tabId !== await getTabId()) return;
+      await startScan(job);
+    } catch {}
+  })();
+
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-    if (msg.type === "ping") { sendResponse({ ok: true, show: detectShowName() }); return; }
+    if (msg.type === "ping") { const name = detectShowName(); sendResponse({ ok: true, show: showKey(site.id, name), name }); return; }
     if (msg.type === "scan") { startScan().then(sendResponse); return true; }
     if (msg.type === "stopScan") { stopScan("user").then(() => sendResponse({ ok: true })); return true; }
   });
@@ -341,7 +475,8 @@
   async function refreshButton() {
     try {
       const st = await chrome.storage.local.get(["settings", "library"]);
-      const hasEpisodes = st.library && Object.keys(st.library).length > 0;
+      // only offer the button on a site you have scanned a show on
+      const hasEpisodes = Object.values(st.library || {}).some(e => siteOf(e) === site.id);
       ensureButton(hasEpisodes && (!st.settings || st.settings.showButton !== false));
     } catch {}
   }
@@ -367,7 +502,7 @@
     for (const v of allVideos()) { try { if (!v.paused) v.pause(); } catch {} }
   }
 
-  // Pause now, and keep pausing for a few seconds in case Disney+ resumes
+  // Pause now, and keep pausing for a few seconds in case the site resumes
   // or loads the next episode's player.
   function sleepNow(reason) {
     holdUntil = Date.now() + 12000;
@@ -419,9 +554,9 @@
     } catch { return { timer: null, settings: {} }; }
   }
 
-  // Track how far into the episode we are, to tell "Disney+ moved on to the next
+  // Track how far into the episode we are, to tell "the site moved on to the next
   // episode" apart from "you picked another episode yourself".
-  // If Disney+ doesn't report a length, we treat any switch as "next episode".
+  // If the site doesn't report a length, we treat any switch as "next episode".
   let lastProgress = 0;
 
   setInterval(async () => {
@@ -461,7 +596,11 @@
 
   // ---------- keep shuffling when an episode ends ----------
 
-  let lastPath = location.pathname;
+  // The episode the tab is playing, in the same form as saved episode links (null if none).
+  const playerKey = () => site.normalize(location.href);
+
+  let lastKey = playerKey();
+  let lastUrl = location.href;
   let firing = false;
 
   async function shuffleNext(reason) {
@@ -477,15 +616,17 @@
   }
 
   setInterval(async () => {
-    const path = location.pathname;
-    if (path === lastPath) return;
-    const prev = lastPath;
+    if (location.href === lastUrl) return;
+    lastUrl = location.href;
+    const key = playerKey();
+    if (key === lastKey) return;   // only the query string or tracking bits changed
+    const prev = lastKey;
     const progressBefore = lastProgress;
-    lastPath = path;
+    lastKey = key;
     lastProgress = 0;
-    if (!PLAY_RE.test(prev) || !PLAY_RE.test(path)) return;
+    if (!prev || !key) return;
 
-    // "End of this episode" sleep timer: Disney+ moved on to the next episode.
+    // "End of this episode" sleep timer: the site moved on to the next episode.
     if (progressBefore > 0.8 && await sleepAfterEpisodeIfSet()) return;
 
     let st;
@@ -495,22 +636,25 @@
     const age = Date.now() - exp.at;
 
     if (prev === exp.path && age < 60 * 1000) {
-      // Disney+ rewrote the URL right after we opened the episode — follow it.
-      await chrome.storage.local.set({ expected: { ...exp, path } });
+      // The site rewrote the URL right after we opened the episode — follow it.
+      await chrome.storage.local.set({ expected: { ...exp, path: key } });
       return;
     }
     if (prev === exp.path && age > 3 * 60 * 1000) {
-      // Disney+ auto-played the next episode in order — swap it for a random one.
+      // The site auto-played the next episode in order — swap it for a random one.
       shuffleNext("autoplay");
     }
   }, 1000);
 
-  // If Disney+ autoplay is off, the video simply ends.
+  // If the site's autoplay is off, the video simply ends.
   document.addEventListener("ended", async (e) => {
     if (!(e.target instanceof HTMLVideoElement)) return;
-    if (!PLAY_RE.test(location.pathname)) return;
+    const key = playerKey();
+    if (!key && !site.looseEnded) return;
     if (await sleepAfterEpisodeIfSet()) return;
     const st = await chrome.storage.local.get("expected");
-    if (st.expected && st.expected.path === location.pathname) shuffleNext("ended");
+    const exp = st.expected;
+    if (!exp) return;
+    if ((key && exp.path === key) || (site.looseEnded && exp.tabId === await getTabId())) shuffleNext("ended");
   }, true);
 })();

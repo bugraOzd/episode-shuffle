@@ -1,4 +1,4 @@
-const ORIGIN = "https://www.disneyplus.com";
+const { siteForUrl, siteById, siteOf } = self.EpisodeShuffleSites;
 const $ = (id) => document.getElementById(id);
 
 let state = {};
@@ -36,8 +36,16 @@ async function load() {
   render();
 }
 
+// "Family Guy · Netflix"
+function displayName(key) {
+  const e = state.library[key];
+  if (!e) return key;
+  const site = siteById(siteOf(e));
+  return `${e.name || key}${site ? " · " + site.name : ""}`;
+}
+
 function render() {
-  const shows = Object.keys(state.library).sort();
+  const shows = Object.keys(state.library).sort((a, b) => displayName(a).localeCompare(displayName(b)));
   const has = shows.length > 0;
   $("library").hidden = !has;
   $("empty").hidden = has;
@@ -47,7 +55,7 @@ function render() {
   for (const s of shows) {
     const o = document.createElement("option");
     o.value = s;
-    o.textContent = `${s} (${state.library[s].episodes.length})`;
+    o.textContent = `${displayName(s)} (${state.library[s].episodes.length})`;
     sel.appendChild(o);
   }
   const active = state.activeShow && state.library[state.activeShow] ? state.activeShow : shows[0];
@@ -93,9 +101,9 @@ async function saveSettings(patch) {
   await chrome.storage.local.set({ settings: { ...(st.settings || {}), ...patch } });
 }
 
-async function activeDisneyTab() {
+async function activeSupportedTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab || !tab.url || !tab.url.startsWith(ORIGIN)) return null;
+  if (!tab || !tab.url || !siteForUrl(tab.url)) return null;
   return tab;
 }
 
@@ -104,7 +112,11 @@ async function sendToTab(tabId, msg) {
     return await chrome.tabs.sendMessage(tabId, msg);
   } catch {
     // Tab was open before the extension was installed — inject the script and retry.
-    await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+    const tab = await chrome.tabs.get(tabId);
+    if (siteForUrl(tab.url)?.id === "netflix") {
+      await chrome.scripting.executeScript({ target: { tabId }, files: ["netflix-page.js"], world: "MAIN" });
+    }
+    await chrome.scripting.executeScript({ target: { tabId }, files: ["sites.js", "content.js"] });
     return await chrome.tabs.sendMessage(tabId, msg);
   }
 }
@@ -121,20 +133,21 @@ $("show").addEventListener("change", async (e) => {
 });
 
 $("scan").addEventListener("click", async () => {
-  const tab = await activeDisneyTab();
-  if (!tab) { setMsg("scanMsg", "Open the show's page on disneyplus.com in this tab first.", true); return; }
+  const tab = await activeSupportedTab();
+  if (!tab) { setMsg("scanMsg", "Open a show's page on Disney+, Netflix, Prime Video or HBO Max in this tab first.", true); return; }
   setMsg("scanMsg", "Starting…");
   try {
     const res = await sendToTab(tab.id, { type: "scan" });
     if (res && res.show) await chrome.storage.local.set({ activeShow: res.show });
   } catch (e) {
-    setMsg("scanMsg", "Couldn't reach the page. Reload the Disney+ tab and try again.", true);
+    setMsg("scanMsg", "Couldn't reach the page. Reload the tab and try again.", true);
   }
 });
 
 $("stop").addEventListener("click", async () => {
-  const tab = await activeDisneyTab();
+  const tab = await activeSupportedTab();
   if (tab) { try { await sendToTab(tab.id, { type: "stopScan" }); } catch {} }
+  await chrome.storage.local.remove("scanJob");
   const st = await chrome.storage.local.get("scanStatus");
   if (st.scanStatus && st.scanStatus.state !== "idle") {
     await chrome.storage.local.set({ scanStatus: { ...st.scanStatus, state: "idle", at: Date.now() } });
@@ -162,7 +175,7 @@ $("restart").addEventListener("click", async () => {
 
 $("forget").addEventListener("click", async () => {
   const show = $("show").value;
-  if (!show || !confirm(`Forget the saved episode list for "${show}"?`)) return;
+  if (!show || !confirm(`Forget the saved episode list for "${displayName(show)}"?`)) return;
   const st = await chrome.storage.local.get(["library", "queues", "activeShow"]);
   delete st.library[show];
   if (st.queues) delete st.queues[show];

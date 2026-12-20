@@ -1,0 +1,108 @@
+// Run with: node --test
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { siteForUrl, siteById, migrateState, chooseShow } = require("../sites.js");
+
+test("siteForUrl finds each service and ignores others", () => {
+  assert.equal(siteForUrl("https://www.disneyplus.com/browse/entity-123").id, "disney");
+  assert.equal(siteForUrl("https://www.netflix.com/title/70153391").id, "netflix");
+  assert.equal(siteForUrl("https://play.max.com/show/abc").id, "max");
+  assert.equal(siteForUrl("https://play.hbomax.com/show/abc").id, "max");
+  assert.equal(siteForUrl("https://www.primevideo.com/detail/0ABC").id, "prime");
+  assert.equal(siteForUrl("https://www.amazon.de/gp/video/detail/B0ABC").id, "prime");
+  assert.equal(siteForUrl("https://www.youtube.com/watch?v=x"), null);
+  assert.equal(siteForUrl("not a url"), null);
+});
+
+test("Disney+ episode links keep the v1 format (the URL path)", () => {
+  const d = siteById("disney");
+  const page = "https://www.disneyplus.com/browse/entity-1";
+  assert.equal(d.episodeLink("/play/abc-123", page), "/play/abc-123");
+  assert.equal(d.episodeLink("https://www.disneyplus.com/video/xyz?foo=1", page), "/video/xyz");
+  assert.equal(d.episodeLink("/browse/entity-2", page), null);
+  assert.equal(d.episodeLink("https://evil.example/play/abc", page), null);
+});
+
+test("Netflix episode links", () => {
+  const n = siteById("netflix");
+  const page = "https://www.netflix.com/title/70153391";
+  assert.equal(n.episodeLink("/watch/80117291?trackId=14170286&tctx=1", page), "/watch/80117291");
+  assert.equal(n.episodeLink("/tr/watch/80117291", page), "/watch/80117291");
+  assert.equal(n.episodeLink("/title/80117291", page), null);
+  assert.ok(n.isPlayerUrl("https://www.netflix.com/watch/80117291?t=5"));
+  assert.ok(!n.isPlayerUrl("https://www.netflix.com/browse"));
+});
+
+test("HBO Max episode links", () => {
+  const m = siteById("max");
+  const page = "https://play.max.com/show/aaa";
+  assert.equal(m.episodeLink("/video/watch/aaa-111/bbb-222", page), "/video/watch/aaa-111/bbb-222");
+  assert.equal(m.episodeLink("/show/aaa", page), null);
+});
+
+test("Prime Video episode links", () => {
+  const p = siteById("prime");
+  const page = "https://www.amazon.com/gp/video/detail/B0SEASON1/ref=atv_sr_def";
+  assert.equal(
+    p.episodeLink("/gp/video/detail/B0EP0001/ref=atv_dp_btf_el_prime_sd_tv_play_t1?autoplay=1&t=0", page),
+    "/gp/video/detail/B0EP0001?autoplay=1");
+  assert.equal(
+    p.episodeLink("https://www.primevideo.com/-/tr/detail/0EPABC/ref=atv_dp?autoplay=1", "https://www.primevideo.com/-/tr/detail/0SEASON"),
+    "/-/tr/detail/0EPABC?autoplay=1");
+  // not a play link, a trailer, or the page's own Play button
+  assert.equal(p.episodeLink("/gp/video/detail/B0EP0001/ref=x", page), null);
+  assert.equal(p.episodeLink("/gp/video/detail/B0EP0001/ref=atv_dp_trailer?autoplay=1", page), null);
+  assert.equal(p.episodeLink("/gp/video/detail/B0SEASON1/ref=atv_dp_play?autoplay=1", page), null);
+  // but the page's own URL still counts as "playing" once the player opened it
+  assert.equal(p.normalize("https://www.amazon.com/gp/video/detail/B0EP0001/ref=x?autoplay=1&t=0"), "/gp/video/detail/B0EP0001?autoplay=1");
+});
+
+test("cleanTitle strips site names, 'Watch' and season numbers", () => {
+  assert.equal(siteById("disney").cleanTitle("Watch Family Guy | Disney+"), "Family Guy");
+  assert.equal(siteById("disney").cleanTitle("Spider-Man - Disney+"), "Spider-Man");
+  assert.equal(siteById("disney").cleanTitle("Disney+"), null);
+  assert.equal(siteById("netflix").cleanTitle("Family Guy | Netflix"), "Family Guy");
+  assert.equal(siteById("netflix").cleanTitle("Home - Netflix"), null);
+  assert.equal(siteById("netflix").cleanTitle("Netflix"), null);
+  assert.equal(siteById("max").cleanTitle("Watch The Last of Us | HBO Max"), "The Last of Us");
+  assert.equal(siteById("max").cleanTitle("Mad Max | Max"), "Mad Max");
+  assert.equal(siteById("prime").cleanTitle("Amazon.com: Watch Family Guy - Season 1 | Prime Video"), "Family Guy");
+  assert.equal(siteById("prime").cleanTitle("Prime Video: Family Guy - Staffel 3"), "Family Guy");
+  assert.equal(siteById("prime").cleanTitle("Family Guy 2. Sezon izle | Prime Video"), "Family Guy");
+});
+
+test("migrateState moves v1 Disney+ lists to disney: keys, once", () => {
+  const v1 = {
+    library: { "Family Guy": { episodes: [{ href: "/play/a" }], updatedAt: 1 } },
+    queues: { "Family Guy": ["/play/a"] },
+    activeShow: "Family Guy",
+    lastPlayed: { show: "Family Guy", href: "/play/a" }
+  };
+  const up = migrateState(v1);
+  assert.deepEqual(Object.keys(up.library), ["disney:Family Guy"]);
+  const e = up.library["disney:Family Guy"];
+  assert.equal(e.site, "disney");
+  assert.equal(e.name, "Family Guy");
+  assert.equal(e.origin, "https://www.disneyplus.com");
+  assert.deepEqual(e.episodes, [{ href: "/play/a" }]);
+  assert.deepEqual(up.queues, { "disney:Family Guy": ["/play/a"] });
+  assert.equal(up.activeShow, "disney:Family Guy");
+  assert.equal(up.lastPlayed.show, "disney:Family Guy");
+  // already migrated: nothing to do
+  assert.deepEqual(migrateState({ ...v1, ...up }), {});
+  assert.deepEqual(migrateState({}), {});
+});
+
+test("chooseShow prefers a show from the tab's site", () => {
+  const lib = {
+    "disney:Family Guy": { site: "disney", updatedAt: 1 },
+    "netflix:Friends": { site: "netflix", updatedAt: 1 },
+    "netflix:Seinfeld": { site: "netflix", updatedAt: 5 }
+  };
+  assert.equal(chooseShow(lib, "disney:Family Guy", null, null), "disney:Family Guy");
+  assert.equal(chooseShow(lib, "disney:Family Guy", null, "disney"), "disney:Family Guy");
+  assert.equal(chooseShow(lib, "disney:Family Guy", null, "netflix"), "netflix:Seinfeld");
+  assert.equal(chooseShow(lib, "disney:Family Guy", { show: "netflix:Friends" }, "netflix"), "netflix:Friends");
+  assert.equal(chooseShow(lib, "disney:Family Guy", null, "max"), "disney:Family Guy");
+  assert.equal(chooseShow({}, null, null, null), null);
+});

@@ -1,0 +1,172 @@
+// Episode Shuffle — everything that differs between streaming sites.
+// Loaded by the content script, the service worker (importScripts), the popup
+// and the tests (require). Keep it free of DOM and chrome.* calls.
+
+(function (root) {
+  const SEASON_WORDS = "Season|Sezon|Staffel|Saison|Temporada|Stagione|Seizoen|Sæson|Säsong|Sesong|Kausi|Sezóna";
+
+  // " - Season 2", ": Staffel 3", " 2. Sezon" at the end of a page title.
+  const SEASON_SUFFIX_RE = new RegExp(
+    "\\s*[-–—:,|]?\\s*(?:(?:" + SEASON_WORDS + ")\\s*\\d{1,3}|\\d{1,3}\\.\\s*Sezon)\\b.*$", "i");
+
+  // Page titles that are not a show name.
+  const GENERIC_RE = /^(home|browse|tv shows|shows|series|movies|start|search|my list|ana sayfa|netflix|disney\+?|max|hbo max|prime video|amazon(\.[a-z.]+)?)$/i;
+
+  const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+
+  function parse(href, base) {
+    try { return new URL(href, base); } catch { return null; }
+  }
+
+  function makeCleaner(brandRe) {
+    return (title) => {
+      const t = clean(title)
+        .replace(/^Amazon\.[a-z.]+\s*:\s*/i, "")
+        .replace(/^Prime Video\s*:\s*/i, "")
+        .replace(brandRe, "")
+        .replace(/^(Watch|İzle)\s+/i, "")
+        .replace(/\s+(İzle|izle|ansehen|regarder|ver|guarda)$/i, "")
+        .replace(SEASON_SUFFIX_RE, "")
+        .trim();
+      return t && !GENERIC_RE.test(t) ? t : null;
+    };
+  }
+
+  const AMAZON_TLDS = ["com", "co.uk", "de", "fr", "it", "es", "ca", "com.tr", "co.jp", "com.au", "com.br", "in"];
+
+  const SITES = [
+    {
+      id: "disney",
+      name: "Disney+",
+      hosts: ["www.disneyplus.com"],
+      defaultOrigin: "https://www.disneyplus.com",
+      nameSelectors: [],
+      cleanTitle: makeCleaner(/\s*[|\-–—•·]\s*Disney\+.*$/i),
+      // the URL path of an episode, or null
+      normalize(url) {
+        const u = parse(url);
+        return u && /\/(?:play|video)\/[A-Za-z0-9_-]+/.test(u.pathname) ? u.pathname : null;
+      }
+    },
+    {
+      id: "netflix",
+      name: "Netflix",
+      hosts: ["www.netflix.com"],
+      defaultOrigin: "https://www.netflix.com",
+      nameSelectors: [
+        "[data-uia='previewModal--player-titleTreatment-logo'][alt]",
+        ".previewModal--player-titleTreatment-logo[alt]",
+        "img.title-logo[alt]",
+        "[data-uia='title-info-title']",
+        "[data-uia='video-title']"
+      ],
+      cleanTitle: makeCleaner(/\s*[|\-–—•·]\s*Netflix.*$/i),
+      normalize(url) {
+        const u = parse(url);
+        const m = u && u.pathname.match(/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?watch\/(\d+)/i);
+        return m ? `/watch/${m[1]}` : null;
+      }
+    },
+    {
+      id: "max",
+      name: "HBO Max",
+      hosts: ["play.max.com", "play.hbomax.com"],
+      defaultOrigin: "https://play.hbomax.com",
+      nameSelectors: ["[data-testid='title-detail-title']"],
+      cleanTitle: makeCleaner(/\s*[|\-–—•·]\s*(?:HBO\s*)?Max\b.*$/i),
+      normalize(url) {
+        const u = parse(url);
+        const m = u && u.pathname.match(/^\/video\/watch\/[^/]+(?:\/[^/]+)?/);
+        return m ? m[0] : null;
+      }
+    },
+    {
+      id: "prime",
+      name: "Prime Video",
+      hosts: ["www.primevideo.com", ...AMAZON_TLDS.map(t => `www.amazon.${t}`)],
+      defaultOrigin: "https://www.primevideo.com",
+      nameSelectors: ["h1[data-automation-id='title']", "[data-testid='title-art'] img[alt]", "h1"],
+      cleanTitle: makeCleaner(/\s*[|\-–—•·]\s*(?:Prime Video|Amazon\b).*$/i),
+      // The player opens over the detail page, so the next episode does not always
+      // change the URL. Treat any finished video in the tab we opened as "episode ended".
+      looseEnded: true,
+      normalize(url) {
+        const u = parse(url);
+        if (!u || u.searchParams.get("autoplay") !== "1") return null;
+        const m = u.pathname.match(/^(.*?\/(?:gp\/video\/)?detail\/[A-Za-z0-9]+)/);
+        return m ? `${m[1]}?autoplay=1` : null;
+      },
+      skipLink(href, pageUrl) {
+        if (/trailer/i.test(href)) return true;
+        // the big Play/Resume button for the page itself is not an episode
+        const asin = (p) => ((parse(p, pageUrl) || {}).pathname || "").match(/detail\/([A-Za-z0-9]+)/)?.[1];
+        const a = asin(href), b = asin(pageUrl);
+        return !!a && a === b;
+      }
+    }
+  ];
+
+  for (const s of SITES) {
+    // The episode link to save for an <a href> on the page, or null.
+    s.episodeLink = function (href, pageUrl) {
+      if (!href) return null;
+      const u = parse(href, pageUrl);
+      if (!u || !this.hosts.includes(u.hostname)) return null;
+      if (this.skipLink && this.skipLink(href, pageUrl)) return null;
+      return this.normalize(u.href);
+    };
+    s.isPlayerUrl = function (url) { return this.normalize(url) != null; };
+  }
+
+  function siteForUrl(url) {
+    const u = parse(url);
+    return (u && SITES.find(s => s.hosts.includes(u.hostname))) || null;
+  }
+  const siteById = (id) => SITES.find(s => s.id === id) || null;
+
+  // Lists saved before v2 were Disney+ only and had no site.
+  const siteOf = (entry) => (entry && entry.site) || "disney";
+
+  const showKey = (siteId, name) => `${siteId}:${name}`;
+
+  // v1 -> v2: library keys "Family Guy" become "disney:Family Guy".
+  // Returns only the storage keys that changed. Running it twice changes nothing.
+  function migrateState(st) {
+    const library = st.library || {};
+    const renamed = {};
+    const out = {};
+    for (const [key, entry] of Object.entries(library)) {
+      if (entry && entry.site) { out[key] = entry; continue; }
+      const nk = showKey("disney", key);
+      renamed[key] = nk;
+      out[nk] = { ...entry, site: "disney", name: key, origin: siteById("disney").defaultOrigin };
+    }
+    if (!Object.keys(renamed).length) return {};
+    const update = { library: out };
+    if (st.queues) {
+      update.queues = {};
+      for (const [k, v] of Object.entries(st.queues)) update.queues[renamed[k] || k] = v;
+    }
+    if (st.activeShow && renamed[st.activeShow]) update.activeShow = renamed[st.activeShow];
+    if (st.lastPlayed && renamed[st.lastPlayed.show]) update.lastPlayed = { ...st.lastPlayed, show: renamed[st.lastPlayed.show] };
+    return update;
+  }
+
+  // Which show to play. From a tab on a site, prefer a show from that site.
+  function chooseShow(library, activeShow, lastPlayed, siteId) {
+    const has = (k) => k && library[k];
+    if (has(activeShow) && (!siteId || siteOf(library[activeShow]) === siteId)) return activeShow;
+    if (siteId) {
+      if (lastPlayed && has(lastPlayed.show) && siteOf(library[lastPlayed.show]) === siteId) return lastPlayed.show;
+      const same = Object.keys(library)
+        .filter(k => siteOf(library[k]) === siteId)
+        .sort((a, b) => (library[b].updatedAt || 0) - (library[a].updatedAt || 0));
+      if (same.length) return same[0];
+    }
+    return has(activeShow) ? activeShow : (Object.keys(library)[0] || null);
+  }
+
+  const api = { SITES, SEASON_WORDS, siteForUrl, siteById, siteOf, showKey, migrateState, chooseShow };
+  root.EpisodeShuffleSites = api;
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+})(typeof self !== "undefined" ? self : globalThis);

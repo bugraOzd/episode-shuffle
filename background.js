@@ -1,12 +1,14 @@
-// Episode Shuffle for Disney+ — background service worker.
+// Episode Shuffle — background service worker.
 // Keeps the episode library, picks random episodes and opens them.
+// Library keys are "<site>:<show name>", e.g. "netflix:Family Guy" (see sites.js).
 
-const ORIGIN = "https://www.disneyplus.com";
+importScripts("sites.js");
+const { siteForUrl, siteById, siteOf, migrateState, chooseShow } = self.EpisodeShuffleSites;
 
 const DEFAULT_SETTINGS = {
   noRepeats: true,      // go through every episode once before repeating
   autoShuffle: true,    // when an episode ends, play another random one
-  showButton: true,     // show the floating dice button on Disney+
+  showButton: true,     // show the floating dice button on the streaming site
   seasonFilter: "",     // e.g. "1-8, 12" — empty means all seasons
   sleepFade: true       // fade the sound out before the sleep timer pauses
 };
@@ -51,9 +53,8 @@ function shuffle(arr) {
 }
 
 async function pickEpisode(show) {
-  const { library, queues, settings, activeShow } = await getState();
-  show = show || activeShow || Object.keys(library)[0];
-  if (!show || !library[show]) return { error: "No episodes saved yet. Open the show's page on Disney+ and click \"Scan this show\"." };
+  const { library, queues, settings } = await getState();
+  if (!show || !library[show]) return { error: "No episodes saved yet. Open a show's page on Disney+, Netflix, Prime Video or HBO Max and click \"Scan this show\"." };
 
   const eps = eligibleEpisodes(show, library, settings);
   if (!eps.length) return { error: "No episodes match your season filter." };
@@ -80,21 +81,30 @@ async function pickEpisode(show) {
   return { show, episode: eps.find(e => e.href === href) };
 }
 
+// tabId: the tab that asked (the dice button or an episode ending), or null for
+// the popup and the keyboard shortcut, which use the active tab.
 async function playRandom(tabId) {
-  const res = await pickEpisode();
+  let tab = null;
+  try {
+    if (tabId != null) tab = await chrome.tabs.get(tabId);
+    else [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  } catch {}
+  const tabSite = tab && tab.url ? siteForUrl(tab.url) : null;
+
+  const st = await chrome.storage.local.get(["library", "activeShow", "lastPlayed"]);
+  const library = st.library || {};
+  const show = chooseShow(library, st.activeShow, st.lastPlayed, tabSite && tabSite.id);
+  const res = await pickEpisode(show);
   if (res.error) return res;
 
-  const url = ORIGIN + res.episode.href;
-  let tab = null;
-  if (tabId != null) {
-    tab = await chrome.tabs.update(tabId, { url });
+  const entry = library[res.show];
+  const siteId = siteOf(entry);
+  const url = (entry.origin || siteById(siteId).defaultOrigin) + res.episode.href;
+  // reuse the tab if it is already on the same streaming site
+  if (tab && tabSite && tabSite.id === siteId) {
+    tab = await chrome.tabs.update(tab.id, { url });
   } else {
-    const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (active && active.url && active.url.startsWith(ORIGIN)) {
-      tab = await chrome.tabs.update(active.id, { url });
-    } else {
-      tab = await chrome.tabs.create({ url });
-    }
+    tab = await chrome.tabs.create({ url });
   }
 
   const now = Date.now();
@@ -105,10 +115,14 @@ async function playRandom(tabId) {
   return { ok: true, episode: res.episode, show: res.show };
 }
 
+// show: { key, name, site, origin } from the content script.
 async function addEpisodes(show, episodes) {
-  if (!show || !episodes || !episodes.length) return { added: 0 };
+  if (!show || !show.key || !siteById(show.site) || !episodes || !episodes.length) return { added: 0 };
   const { library, activeShow } = await getState();
-  const entry = library[show] || { episodes: [], updatedAt: 0 };
+  const entry = library[show.key] || { episodes: [], updatedAt: 0 };
+  entry.site = show.site;
+  entry.name = show.name;
+  entry.origin = show.origin;   // e.g. amazon.de vs primevideo.com
   const byHref = new Map(entry.episodes.map(e => [e.href, e]));
   let added = 0;
   for (const ep of episodes) {
@@ -124,22 +138,27 @@ async function addEpisodes(show, episodes) {
   }
   entry.episodes = [...byHref.values()];
   entry.updatedAt = Date.now();
-  library[show] = entry;
+  library[show.key] = entry;
   const update = { library };
-  if (!activeShow) update.activeShow = show;
+  if (!activeShow) update.activeShow = show.key;
   await chrome.storage.local.set(update);
   return { added, total: entry.episodes.length };
 }
 
 chrome.runtime.onInstalled.addListener(async () => {
-  const st = await chrome.storage.local.get("settings");
-  await chrome.storage.local.set({ settings: { ...DEFAULT_SETTINGS, ...(st.settings || {}) } });
+  const st = await chrome.storage.local.get(["settings", "library", "queues", "activeShow", "lastPlayed"]);
+  await chrome.storage.local.set({
+    settings: { ...DEFAULT_SETTINGS, ...(st.settings || {}) },
+    ...migrateState(st)   // v1 Disney+ lists -> "disney:<name>" keys
+  });
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     try {
-      if (msg.type === "addEpisodes") {
+      if (msg.type === "whoami") {
+        sendResponse({ tabId: sender.tab ? sender.tab.id : null });
+      } else if (msg.type === "addEpisodes") {
         sendResponse(await addEpisodes(msg.show, msg.episodes));
       } else if (msg.type === "playRandom") {
         const tabId = msg.tabId ?? (sender.tab ? sender.tab.id : null);
@@ -159,7 +178,7 @@ chrome.commands.onCommand.addListener(async (command) => {
 });
 
 // ---------- sleep timer: toolbar badge + cleanup ----------
-// The pausing itself happens in the Disney+ tab (content.js). Here we just show
+// The pausing itself happens in the streaming site's tab (content.js). Here we just show
 // the minutes left on the toolbar icon and clear the timer once it has fired.
 
 async function updateSleepBadge() {

@@ -1,15 +1,31 @@
 {
   "manifest_version": 3,
-  "name": "Episode Shuffle for Disney+",
-  "version": "1.1.0",
-  "description": "Play random episodes of a show (like Family Guy) on Disney+, with a sleep timer.",
+  "name": "Episode Shuffle",
+  "version": "2.0.0",
+  "description": "Play random episodes of a show on Disney+, Netflix, Prime Video or HBO Max, with a sleep timer.",
   "permissions": [
     "storage",
     "scripting",
     "alarms"
   ],
   "host_permissions": [
-    "https://www.disneyplus.com/*"
+    "https://www.disneyplus.com/*",
+    "https://www.netflix.com/*",
+    "https://play.max.com/*",
+    "https://play.hbomax.com/*",
+    "https://www.primevideo.com/*",
+    "https://www.amazon.com/*",
+    "https://www.amazon.co.uk/*",
+    "https://www.amazon.de/*",
+    "https://www.amazon.fr/*",
+    "https://www.amazon.it/*",
+    "https://www.amazon.es/*",
+    "https://www.amazon.ca/*",
+    "https://www.amazon.com.tr/*",
+    "https://www.amazon.co.jp/*",
+    "https://www.amazon.com.au/*",
+    "https://www.amazon.com.br/*",
+    "https://www.amazon.in/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -31,11 +47,62 @@
   "content_scripts": [
     {
       "matches": [
-        "https://www.disneyplus.com/*"
+        "https://www.disneyplus.com/*",
+        "https://www.netflix.com/*",
+        "https://play.max.com/*",
+        "https://play.hbomax.com/*",
+        "https://www.primevideo.com/*",
+        "https://www.amazon.com/gp/video/*",
+        "https://www.amazon.com/*/dp/*",
+        "https://www.amazon.com/dp/*",
+        "https://www.amazon.co.uk/gp/video/*",
+        "https://www.amazon.co.uk/*/dp/*",
+        "https://www.amazon.co.uk/dp/*",
+        "https://www.amazon.de/gp/video/*",
+        "https://www.amazon.de/*/dp/*",
+        "https://www.amazon.de/dp/*",
+        "https://www.amazon.fr/gp/video/*",
+        "https://www.amazon.fr/*/dp/*",
+        "https://www.amazon.fr/dp/*",
+        "https://www.amazon.it/gp/video/*",
+        "https://www.amazon.it/*/dp/*",
+        "https://www.amazon.it/dp/*",
+        "https://www.amazon.es/gp/video/*",
+        "https://www.amazon.es/*/dp/*",
+        "https://www.amazon.es/dp/*",
+        "https://www.amazon.ca/gp/video/*",
+        "https://www.amazon.ca/*/dp/*",
+        "https://www.amazon.ca/dp/*",
+        "https://www.amazon.com.tr/gp/video/*",
+        "https://www.amazon.com.tr/*/dp/*",
+        "https://www.amazon.com.tr/dp/*",
+        "https://www.amazon.co.jp/gp/video/*",
+        "https://www.amazon.co.jp/*/dp/*",
+        "https://www.amazon.co.jp/dp/*",
+        "https://www.amazon.com.au/gp/video/*",
+        "https://www.amazon.com.au/*/dp/*",
+        "https://www.amazon.com.au/dp/*",
+        "https://www.amazon.com.br/gp/video/*",
+        "https://www.amazon.com.br/*/dp/*",
+        "https://www.amazon.com.br/dp/*",
+        "https://www.amazon.in/gp/video/*",
+        "https://www.amazon.in/*/dp/*",
+        "https://www.amazon.in/dp/*"
       ],
       "js": [
+        "sites.js",
         "content.js"
       ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.netflix.com/*"
+      ],
+      "js": [
+        "netflix-page.js"
+      ],
+      "world": "MAIN",
       "run_at": "document_idle"
     }
   ],
