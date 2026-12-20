@@ -112,10 +112,6 @@ async function sendToTab(tabId, msg) {
     return await chrome.tabs.sendMessage(tabId, msg);
   } catch {
     // Tab was open before the extension was installed — inject the script and retry.
-    const tab = await chrome.tabs.get(tabId);
-    if (siteForUrl(tab.url)?.id === "netflix") {
-      await chrome.scripting.executeScript({ target: { tabId }, files: ["netflix-page.js"], world: "MAIN" });
-    }
     await chrome.scripting.executeScript({ target: { tabId }, files: ["sites.js", "content.js"] });
     return await chrome.tabs.sendMessage(tabId, msg);
   }

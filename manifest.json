@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Episode Shuffle",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Play random episodes of a show on Disney+, Netflix, Prime Video or HBO Max, with a sleep timer.",
   "permissions": [
     "storage",
@@ -93,16 +93,6 @@
         "sites.js",
         "content.js"
       ],
-      "run_at": "document_idle"
-    },
-    {
-      "matches": [
-        "https://www.netflix.com/*"
-      ],
-      "js": [
-        "netflix-page.js"
-      ],
-      "world": "MAIN",
       "run_at": "document_idle"
     }
   ],

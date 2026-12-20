@@ -11,7 +11,7 @@
   if (!site) return;
   window.__episodeShuffleLoaded = true;
 
-  const { SEASON_WORDS, siteOf, showKey } = SITES_API;
+  const { SEASON_WORDS, siteOf, showKey, seasonNumber, netflixEpisodesFromMetadata } = SITES_API;
   const SEASON_START_RE = new RegExp("^(?:" + SEASON_WORDS + ")\\s*(\\d{1,3})\\b", "i");
   const SEASON_IN_LABEL_RE = [
     new RegExp("\\b(?:" + SEASON_WORDS + ")\\s*(\\d{1,3})", "i"),
@@ -145,35 +145,97 @@
     for (const a of document.querySelectorAll("a[href]")) {
       const path = site.episodeLink(a.getAttribute("href"), location.href);
       if (!path) continue;
-      const label = clean(a.getAttribute("aria-label") || a.getAttribute("title") || a.innerText || a.textContent).slice(0, 200);
+      const label = clean((site.episodeLabel && site.episodeLabel(a)) ||
+        a.getAttribute("aria-label") || a.getAttribute("title") || a.innerText || a.textContent).slice(0, 200);
       remember(path, label, null, sure, hint);
     }
+    if (site.id === "netflix") collectNetflixCards(sure, hint);
   }
 
-  // Netflix often lists episodes without links. netflix-page.js runs in the
-  // page itself and reads the episode list from Netflix's own page data.
-  function pageEpisodes() {
-    if (site.id !== "netflix") return Promise.resolve([]);
-    return new Promise((resolve) => {
-      const id = Math.random().toString(36).slice(2);
-      const done = (eps) => { window.removeEventListener("message", onMsg); clearTimeout(timer); resolve(eps); };
-      const onMsg = (e) => {
-        if (e.source !== window || !e.data || e.data.source !== "episode-shuffle-page" || e.data.id !== id) return;
-        done(Array.isArray(e.data.episodes) ? e.data.episodes : []);
-      };
-      const timer = setTimeout(() => done([]), 1500);
-      window.addEventListener("message", onMsg);
-      window.postMessage({ source: "episode-shuffle", type: "netflixEpisodes", id }, location.origin);
-    });
-  }
-
-  async function collectFromPageData() {
-    if (!scan) return;
-    for (const ep of await pageEpisodes()) {
-      if (!/^\d+$/.test(String(ep.id))) continue;
-      const season = Number.isInteger(ep.season) ? ep.season : null;
-      remember(`/watch/${ep.id}`, clean(String(ep.label || "")).slice(0, 200), season, false, null);
+  // Netflix episode cards are not links; the episode id is in their tracking data.
+  function collectNetflixCards(sure, hint) {
+    // only the episode list: "More like this" uses the same cards for other shows
+    for (const card of document.querySelectorAll("[data-uia='episode-selector'] [data-uia='titleCard--container']")) {
+      const tracked = card.querySelector("[data-ui-tracking-context]");
+      let ctx = null;
+      try { ctx = JSON.parse(decodeURIComponent(tracked.getAttribute("data-ui-tracking-context"))); } catch { continue; }
+      if (!ctx || !/^\d+$/.test(String(ctx.video_id))) continue;
+      const label = clean(card.getAttribute("aria-label") || card.innerText).slice(0, 200);
+      remember(`/watch/${ctx.video_id}`, label, null, sure, hint);
     }
+  }
+
+  // ---------- reading whole shows from the site's data (no clicking) ----------
+
+  async function fetchJson(url) {
+    const r = await fetch(url, { credentials: "include" });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.json();
+  }
+
+  // Netflix: one request returns every season and episode.
+  let netflixMeta = null;   // { name, episodes } for this scan
+  async function loadNetflixMeta() {
+    const id = site.showId(location.href);
+    if (!id) return null;
+    try { return netflixEpisodesFromMetadata(await fetchJson(site.metadataUrl(id))); }
+    catch (e) { console.warn("[Episode Shuffle] Netflix metadata", e); return null; }
+  }
+
+  // Prime Video: every season is its own page; the season picker links to all of them.
+  async function primeFetchScan() {
+    const seasons = new Map();   // season number -> url
+    for (const a of document.querySelectorAll("a[href*='season_select']")) {
+      const n = seasonNumber(a.textContent);
+      if (n != null && !seasons.has(n)) seasons.set(n, new URL(a.getAttribute("href"), location.href).href);
+    }
+    const nums = [...seasons.keys()].sort((x, y) => x - y);
+    scan.seasons = nums;
+    for (const n of nums) {
+      if (scan.stopped) break;
+      await setStatus("scanning", `Reading season ${n} of ${nums[nums.length - 1]}…`);
+      let doc;
+      try {
+        const r = await fetch(seasons.get(n), { credentials: "include" });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        doc = new DOMParser().parseFromString(await r.text(), "text/html");
+      } catch (e) {
+        console.warn("[Episode Shuffle] Prime season", n, e);
+        scan.missed.push(n);
+        continue;
+      }
+      const pageUrl = seasons.get(n);
+      let count = 0;
+      for (const li of doc.querySelectorAll("li[data-testid='episode-list-item']")) {
+        for (const a of li.querySelectorAll("a[href]")) {
+          const href = site.episodeLink(a.getAttribute("href"), pageUrl);
+          if (!href) continue;
+          const title = clean(li.querySelector("h3")?.textContent || "");
+          remember(href, `S${n} · ${title}`.slice(0, 200), n, true, n);
+          count++;
+          break;
+        }
+      }
+      if (!count) scan.missed.push(n);
+      await flush();
+      await sleep(300);
+    }
+    return scan.seen.size > 0;
+  }
+
+  // Read the whole show from data when the site allows it. Returns true if that worked.
+  async function fetchScan() {
+    if (site.id === "netflix") {
+      netflixMeta = netflixMeta || await loadNetflixMeta();
+      if (!netflixMeta || !netflixMeta.episodes.length) return false;
+      await setStatus("scanning", "Reading episodes…");
+      for (const ep of netflixMeta.episodes) remember(ep.href, ep.label, ep.season, true, ep.season);
+      scan.seasons = [...new Set(netflixMeta.episodes.map(e => e.season).filter(n => n != null))];
+      await flush();
+      return true;
+    }
+    if (site.id === "prime") return primeFetchScan();
+    return false;
   }
 
   async function flush() {
@@ -228,7 +290,6 @@
       still = scan.seen.size === before ? still + 1 : 0;
       if (still >= 3) break;
     }
-    await collectFromPageData();
     await flush();
     window.scrollTo({ top: 0, behavior: "instant" });
     await sleep(300);
@@ -306,6 +367,14 @@
       await saveJob();
     }
 
+    if (!scan.done.length && !scan.missed.length) {
+      let ok = false;
+      try { ok = await fetchScan(); } catch (e) { console.warn("[Episode Shuffle] fetch scan error", e); }
+      if (ok) return;
+      scan.seasons = null;
+      scan.missed = [];
+    }
+
     const found = await discoverSeasons();
     const dropdown = found.dropdown;
     const nums = [...new Set([...(scan.seasons || []), ...found.nums])].sort((a, b) => a - b);
@@ -352,8 +421,7 @@
         t = null;
         if (!scan || scan.auto || scan.stopped) return;
         collect();
-        await collectFromPageData();
-        flush();
+            flush();
       }, 700);
     });
     observer.observe(document.body, { childList: true, subtree: true });
@@ -371,7 +439,12 @@
   // job: a saved scanJob to carry on with after a page reload, or undefined for a new scan.
   async function startScan(job) {
     if (scan && !scan.stopped) return { ok: true, show: scan.key, name: scan.name, already: true };
-    const name = job ? job.name : detectShowName();
+    let name = job ? job.name : null;
+    if (!name && site.id === "netflix") {
+      netflixMeta = await loadNetflixMeta();
+      name = netflixMeta && netflixMeta.name;
+    }
+    name = name || detectShowName();
     scan = {
       key: job ? job.key : showKey(site.id, name), name,
       seen: new Map(), pending: [], stopped: false,
@@ -392,8 +465,7 @@
         scan.auto = false;
       }
       collect();
-      await collectFromPageData();
-      await flush();
+        await flush();
       if (scan.stopped) return;
       if (scan.phase === "scanning") {
         await saveJob("listening");
@@ -410,7 +482,6 @@
     scan.stopped = true;
     if (observer) { observer.disconnect(); observer = null; }
     collect();
-    await collectFromPageData();
     await flush();
     try { await chrome.storage.local.remove("scanJob"); } catch {}
     await setStatus("idle", `Saved ${savedCount()} episodes.`);

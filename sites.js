@@ -14,6 +14,13 @@
 
   const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
 
+  // "Season 3", "Staffel 3", "3. Sezon" -> 3; anything else -> null
+  const SEASON_TEXT_RE = new RegExp("^(?:(?:" + SEASON_WORDS + ")\\s*(\\d{1,3})|(\\d{1,3})\\.\\s*Sezon)\\b", "i");
+  function seasonNumber(text) {
+    const m = clean(text).match(SEASON_TEXT_RE);
+    return m ? +(m[1] || m[2]) : null;
+  }
+
   function parse(href, base) {
     try { return new URL(href, base); } catch { return null; }
   }
@@ -53,13 +60,15 @@
       name: "Netflix",
       hosts: ["www.netflix.com"],
       defaultOrigin: "https://www.netflix.com",
-      nameSelectors: [
-        "[data-uia='previewModal--player-titleTreatment-logo'][alt]",
-        ".previewModal--player-titleTreatment-logo[alt]",
-        "img.title-logo[alt]",
-        "[data-uia='title-info-title']",
-        "[data-uia='video-title']"
-      ],
+      nameSelectors: ["img.playerModel--player__storyArt[alt]"],
+      // the show's id from /title/<id> or /browse?jbv=<id>
+      showId(url) {
+        const u = parse(url);
+        if (!u) return null;
+        const id = u.searchParams.get("jbv") || (u.pathname.match(/\/title\/(\d+)/) || [])[1];
+        return id && /^\d+$/.test(id) ? id : null;
+      },
+      metadataUrl: (id) => `/nq/website/memberapi/release/metadata?movieid=${id}`,
       cleanTitle: makeCleaner(/\s*[|\-–—•·]\s*Netflix.*$/i),
       normalize(url) {
         const u = parse(url);
@@ -87,6 +96,12 @@
       defaultOrigin: "https://www.primevideo.com",
       nameSelectors: ["h1[data-automation-id='title']", "[data-testid='title-art'] img[alt]", "h1"],
       cleanTitle: makeCleaner(/\s*[|\-–—•·]\s*(?:Prime Video|Amazon\b).*$/i),
+      // the play link's own text is just "Play": use the episode's title
+      episodeLabel(a) {
+        const li = a.closest && a.closest("li[data-testid='episode-list-item']");
+        const h3 = li && li.querySelector("h3");
+        return h3 ? h3.textContent : null;
+      },
       // The player opens over the detail page, so the next episode does not always
       // change the URL. Treat any finished video in the tab we opened as "episode ended".
       looseEnded: true,
@@ -166,7 +181,25 @@
     return has(activeShow) ? activeShow : (Object.keys(library)[0] || null);
   }
 
-  const api = { SITES, SEASON_WORDS, siteForUrl, siteById, siteOf, showKey, migrateState, chooseShow };
+  // Netflix metadata endpoint response -> { name, episodes: [{ href, label, season }] }
+  function netflixEpisodesFromMetadata(json) {
+    const video = json && json.video;
+    if (!video) return { name: null, episodes: [] };
+    const episodes = [];
+    for (const season of video.seasons || []) {
+      const n = Number.isInteger(season.seq) ? season.seq : null;
+      for (const ep of season.episodes || []) {
+        const id = ep.episodeId ?? ep.id;
+        if (id == null || !/^\d+$/.test(String(id))) continue;
+        const prefix = (n != null ? `S${n}:` : "") + (Number.isInteger(ep.seq) ? `E${ep.seq}` : "");
+        episodes.push({ href: `/watch/${id}`, label: clean(`${prefix} ${ep.title || ""}`), season: n });
+      }
+    }
+    // a film has no seasons: nothing to shuffle
+    return { name: clean(video.title) || null, episodes };
+  }
+
+  const api = { SITES, SEASON_WORDS, seasonNumber, netflixEpisodesFromMetadata, siteForUrl, siteById, siteOf, showKey, migrateState, chooseShow };
   root.EpisodeShuffleSites = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof self !== "undefined" ? self : globalThis);

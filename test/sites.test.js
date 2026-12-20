@@ -1,7 +1,7 @@
 // Run with: node --test
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { siteForUrl, siteById, migrateState, chooseShow } = require("../sites.js");
+const { siteForUrl, siteById, migrateState, chooseShow, seasonNumber, netflixEpisodesFromMetadata } = require("../sites.js");
 
 test("siteForUrl finds each service and ignores others", () => {
   assert.equal(siteForUrl("https://www.disneyplus.com/browse/entity-123").id, "disney");
@@ -105,4 +105,36 @@ test("chooseShow prefers a show from the tab's site", () => {
   assert.equal(chooseShow(lib, "disney:Family Guy", { show: "netflix:Friends" }, "netflix"), "netflix:Friends");
   assert.equal(chooseShow(lib, "disney:Family Guy", null, "max"), "disney:Family Guy");
   assert.equal(chooseShow({}, null, null, null), null);
+});
+
+test("seasonNumber reads season labels in several languages", () => {
+  assert.equal(seasonNumber("Season 3"), 3);
+  assert.equal(seasonNumber("  Staffel 12 "), 12);
+  assert.equal(seasonNumber("2. Sezon"), 2);
+  assert.equal(seasonNumber("Stranger Things 2"), null);
+  assert.equal(seasonNumber("Seasonal"), null);
+});
+
+test("Netflix show id from the title page or the browse pop-up", () => {
+  const n = siteById("netflix");
+  assert.equal(n.showId("https://www.netflix.com/title/80057281"), "80057281");
+  assert.equal(n.showId("https://www.netflix.com/browse?jbv=80057281"), "80057281");
+  assert.equal(n.showId("https://www.netflix.com/browse"), null);
+});
+
+test("netflixEpisodesFromMetadata reads every season", () => {
+  // shape of /nq/website/memberapi/release/metadata (ids made up)
+  const json = { video: { type: "show", title: "Some Show", seasons: [
+    { seq: 1, title: "Some Show", episodes: [{ episodeId: 1001, seq: 1, title: "Pilot" }, { episodeId: 1002, seq: 2, title: "Two" }] },
+    { seq: 2, title: "Some Show 2", episodes: [{ episodeId: 2001, seq: 1, title: "Back" }, { id: "bad", seq: 2 }] }
+  ] } };
+  const res = netflixEpisodesFromMetadata(json);
+  assert.equal(res.name, "Some Show");
+  assert.deepEqual(res.episodes, [
+    { href: "/watch/1001", label: "S1:E1 Pilot", season: 1 },
+    { href: "/watch/1002", label: "S1:E2 Two", season: 1 },
+    { href: "/watch/2001", label: "S2:E1 Back", season: 2 }
+  ]);
+  assert.deepEqual(netflixEpisodesFromMetadata({}), { name: null, episodes: [] });
+  assert.deepEqual(netflixEpisodesFromMetadata({ video: { type: "movie", title: "A Film" } }), { name: "A Film", episodes: [] });
 });

@@ -10,8 +10,8 @@ Scan a show once and the extension saves its episode list. After that, one click
 | --- | --- |
 | Disney+ | Works |
 | HBO Max (play.hbomax.com, play.max.com) | New in 2.0, needs more testing |
-| Netflix | New in 2.0. If the show page has no episode links, the extension reads the episode list from Netflix's page data. Needs more testing. |
-| Prime Video (primevideo.com and Amazon's video pages) | New in 2.0. Prime plays episodes on top of the show page, so replacing Prime's own "next episode" with a random one may not work. A random episode still plays when one ends normally. |
+| Netflix | Works. The whole show is read in one go, no need to click through seasons. |
+| Prime Video (primevideo.com and Amazon's video pages) | Works. Every season's page is read, no need to click through seasons. Prime plays episodes on top of the show page, so replacing Prime's own "next episode" with a random one may not work; a random episode still plays when one ends normally. |
 
 Streaming sites change their pages often. If scanning stops working on a site, please [open an issue](https://github.com/bugraOzd/episode-shuffle/issues).
 
@@ -48,7 +48,7 @@ Chromium-based browsers that support Manifest V3, such as Edge or Brave, should 
 
 1. Sign in to the streaming site and open a show's page, the one that lists seasons and episodes.
 2. Click the extension icon, then **Scan this show**.
-3. The extension opens each season and saves its episodes. Wait until it says "Saved … episodes". On Prime Video, picking a season can load a new page; the scan carries on there.
+3. The extension saves every season's episodes. On Netflix and Prime Video it reads them straight from the site; on Disney+ and HBO Max it opens each season in turn. Wait until it says "Saved … episodes".
    - If a season is missing, click that season on the page yourself. During a scan the extension keeps listening for 10 minutes and adds any episodes that appear.
 
 To pick up new episodes later, scan the show again.
@@ -87,8 +87,7 @@ Pick a time in the popup, or choose **End of this episode**.
 | `manifest.json` | Manifest V3 config: permissions, content scripts, keyboard shortcut |
 | `sites.js` | Everything that differs between sites: which links are episodes, how to read the show name, which URL is the player |
 | `background.js` | Service worker: stores the episode library, picks random episodes, runs the sleep timer badge |
-| `content.js` | Runs on the streaming sites: scans season and episode links, adds the 🎲 button, notices when an episode ends, pauses for the sleep timer |
-| `netflix-page.js` | Runs inside Netflix pages and reads the episode list from Netflix's page data when there are no episode links |
+| `content.js` | Runs on the streaming sites: reads or scans the episode list, adds the 🎲 button, notices when an episode ends, pauses for the sleep timer |
 | `popup.html` / `popup.js` / `popup.css` | The toolbar popup |
 
 To add another site, add an entry to `sites.js`, its hosts to `manifest.json`, and tests to `test/sites.test.js`.
