@@ -1,0 +1,50 @@
+{
+  "manifest_version": 3,
+  "name": "Episode Shuffle for Disney+",
+  "version": "1.1.0",
+  "description": "Play random episodes of a show (like Family Guy) on Disney+, with a sleep timer.",
+  "permissions": [
+    "storage",
+    "scripting",
+    "alarms"
+  ],
+  "host_permissions": [
+    "https://www.disneyplus.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Episode Shuffle",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.disneyplus.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "commands": {
+    "play-random": {
+      "suggested_key": {
+        "default": "Alt+Shift+R"
+      },
+      "description": "Play a random episode"
+    }
+  }
+}

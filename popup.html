@@ -1,0 +1,85 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <span class="die">🎲</span>
+    <div>
+      <h1>Episode Shuffle</h1>
+      <p class="sub">Random episodes on Disney+</p>
+    </div>
+  </header>
+
+  <section id="library">
+    <label for="show">Show</label>
+    <select id="show"></select>
+    <p id="showInfo" class="muted"></p>
+    <button id="play" class="primary">Play a random episode</button>
+    <p id="playMsg" class="msg"></p>
+    <p id="nowPlaying" class="muted small"></p>
+  </section>
+
+  <section id="empty" hidden>
+    <p><strong>No episodes saved yet.</strong></p>
+    <ol>
+      <li>Open Family Guy's page on <a href="https://www.disneyplus.com" target="_blank">disneyplus.com</a>.</li>
+      <li>Click <b>Scan this show</b> below.</li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>Sleep timer</h2>
+    <div id="sleepOff">
+      <div class="chips">
+        <button data-min="15">15 min</button>
+        <button data-min="30">30 min</button>
+        <button data-min="45">45 min</button>
+        <button data-min="60">1 hour</button>
+        <button data-min="90">1½ hours</button>
+        <button id="sleepEpisode">End of this episode</button>
+      </div>
+      <div class="row custom">
+        <input id="sleepCustom" type="number" min="1" max="600" placeholder="Minutes">
+        <button id="sleepSet">Set</button>
+      </div>
+    </div>
+    <div id="sleepOn" hidden>
+      <p id="sleepLeft" class="countdown"></p>
+      <div class="row">
+        <button id="sleepPlus">+15 min</button>
+        <button id="sleepCancel" class="ghost danger">Cancel timer</button>
+      </div>
+    </div>
+    <label class="check fade"><input type="checkbox" id="sleepFade"> Fade the sound out in the last 30 seconds</label>
+  </section>
+
+  <section>
+    <h2>Scan a show</h2>
+    <p class="muted small">With the show's page open in this tab:</p>
+    <div class="row">
+      <button id="scan">Scan this show</button>
+      <button id="stop" class="ghost" hidden>Stop</button>
+    </div>
+    <p id="scanMsg" class="msg"></p>
+  </section>
+
+  <section>
+    <h2>Settings</h2>
+    <label class="check"><input type="checkbox" id="noRepeats"> No repeats until every episode has played</label>
+    <label class="check"><input type="checkbox" id="autoShuffle"> When an episode ends, play another random one</label>
+    <label class="check"><input type="checkbox" id="showButton"> Show the 🎲 button on Disney+</label>
+    <label for="seasons" class="field">Only these seasons <span class="muted">(e.g. 1-8, 12 — blank = all)</span></label>
+    <input id="seasons" type="text" placeholder="All seasons" spellcheck="false">
+    <p class="muted small">Shortcut: <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> plays a random episode.</p>
+    <div class="row">
+      <button id="restart" class="ghost">Start a fresh shuffle</button>
+      <button id="forget" class="ghost danger">Forget this show</button>
+    </div>
+  </section>
+
+  <script src="popup.js"></script>
+</body>
+</html>
