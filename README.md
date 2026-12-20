@@ -84,3 +84,7 @@ The extension asks for these permissions: `storage` to save episode lists and se
 ## Disclaimer
 
 This is an unofficial, personal project. It is not affiliated with, endorsed by, or sponsored by Disney or Disney+. You need your own Disney+ subscription. "Disney+" is a trademark of its owner.
+
+## License
+
+[MIT](LICENSE)
